@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>WiFi Meet</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+  body { font-family: Arial; text-align: center; margin: 0; padding: 0; }
+  #videos { display: flex; flex-wrap: wrap; justify-content: center; margin-top: 10px; }
+  video { width: 200px; margin: 5px; border: 2px solid black; background: #000; }
+  input, button { font-size: 16px; margin: 5px; padding: 6px; }
+</style>
+</head>
+<body>
+
+<h2>Wi-Fi Meet</h2>
+
+<button onclick="createRoom()">Create Room</button><br>
+<input id="roomInput" placeholder="Room code">
+<button onclick="joinRoom()">Join Room</button>
+
+<p id="roomInfo"></p>
+<div id="videos"></div>
+
+<script>
+// ====== GLOBALS ======
+const ws = new WebSocket("wss://signal.metered.ca/ws"); // public signaling server
+const peers = {};
+let localStream = null;
+let roomCode = "";
+const myId = crypto.randomUUID();
+const videos = document.getElementById("videos");
+
+// ====== UTILITY ======
+function randomRoom() {
+  return Math.random().toString(36).slice(2, 8);
+}
+
+function addVideo(stream, muted=false) {
+  const v = document.createElement("video");
+  v.srcObject = stream;
+  v.autoplay = true;
+  v.playsInline = true;
+  v.muted = muted;
+  videos.appendChild(v);
+}
+
+async function startMedia() {
+  if (localStream) return;
+  localStream = await navigator.mediaDevices.getUserMedia({ video:true, audio:true });
+  addVideo(localStream, true);
+}
+
+// ====== CREATE & JOIN ROOM ======
+function createRoom() {
+  roomCode = randomRoom();
+  document.getElementById("roomInput").value = roomCode;
+  document.getElementById("roomInfo").innerText = "Room created. Code: " + roomCode;
+  joinRoom();
+}
+
+async function joinRoom() {
+  roomCode = document.getElementById("roomInput").value.trim();
+  if (!roomCode) return alert("Enter room code");
+  document.getElementById("roomInfo").innerText = "Joined room: " + roomCode;
+  await startMedia();
+  send({ type: "hello" });
+}
+
+// ====== SIGNALING ======
+function send(data) {
+  ws.send(JSON.stringify({ room: roomCode, from: myId, ...data }));
+}
+
+ws.onmessage = async e => {
+  const msg = JSON.parse(e.data);
+  if (msg.room !== roomCode) return;
+  if (msg.from === myId) return;
+  if (msg.to && msg.to !== myId) return;
+
+  if (msg.type === "hello") { if (!peers[msg.from]) createPeer(msg.from, true); }
+  if (msg.type === "offer") await handleOffer(msg);
+  if (msg.type === "answer") await peers[msg.from]?.setRemoteDescription(msg.answer);
+  if (msg.type === "ice") await peers[msg.from]?.addIceCandidate(msg.ice);
+};
+
+function createPeer(id, makeOffer) {
+  if (peers[id]) return;
+  const pc = new RTCPeerConnection({ iceServers:[{ urls:"stun:stun.l.google.com:19302" }] });
+  peers[id] = pc;
+
+  localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+  pc.ontrack = e => addVideo(e.streams[0]);
+  pc.onicecandidate = e => e.candidate && send({ type:"ice", ice:e.candidate, to:id });
+
+  if (makeOffer) {
+    pc.createOffer().then(o => {
+      pc.setLocalDescription(o);
+      send({ type:"offer", offer:o, to:id });
+    });
+  }
+}
+
+async function handleOffer(msg) {
+  createPeer(msg.from, false);
+  const pc = peers[msg.from];
+  await pc.setRemoteDescription(msg.offer);
+  const ans = await pc.createAnswer();
+  await pc.setLocalDescription(ans);
+  send({ type:"answer", answer:ans, to:msg.from });
+}
+</script>
+</body>
+</html>
